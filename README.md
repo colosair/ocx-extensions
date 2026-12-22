@@ -6,8 +6,8 @@ short and current, and shows your quota.
 It is a thin layer on top of [OpenCodex](https://github.com/lidge-jun/opencodex)
 that does three things on any machine:
 
-1. For Anthropic and Google Antigravity, shows only the **two newest generations of each
-   model family**, newest first (`Opus 5.5`, `Opus 5`), under short, readable names
+1. For Anthropic and Google Antigravity, shows the **newest generation of each
+   model family** under short, readable names
    (`anthropic/claude-opus-5-5` → `Opus 5.5`).
 2. Keeps the picker in a stable provider/family order, while you hide anything you don't
    want with OpenCodex's own model toggle.
@@ -35,7 +35,6 @@ that does three things on any machine:
 | The proxy staying up | OpenCodex | `ocx service` (Windows task `opencodex-proxy`) |
 | Default picker set of the `policy.json` providers | this repo | generated `providers.<name>.selectedModels` |
 | Names of those models, routed picker order | this repo | generated `modelDisplayNames` / `modelPickerOrder` |
-| Periodic reconcile | this repo | one OS scheduler entry installed by `apply.sh` |
 | Quota display | this repo | `skills/ocx-quota` |
 
 This repo stores no model list. `policy.json` holds rules (family order, name
@@ -47,16 +46,16 @@ stay exactly as you set them.
 ## What the picker shows
 
 For each provider in `policy.json`, every run takes the full live catalog, groups it
-into families, and keeps the newest `maxGenerationsPerFamily` (2) generations of each,
+into families, and keeps the newest `maxGenerationsPerFamily` generations of each,
 newest on top:
 
 | Live catalog (Anthropic) | Picker |
 | --- | --- |
-| Opus 4.5, 4.6, 4.7, 4.8, 5, 5.5 | Opus 5.5, Opus 5 |
+| Opus 4.5, 4.6, 4.7, 4.8, 5, 5.5 | Opus 5.5 |
 | Haiku 4.5, Haiku 4.5 (2025-10-01 snapshot) | Haiku 4.5 |
 
 - A family is the id without its version, so Gemini Flash, Gemini Pro and Gemini Flash
-  Image each keep their own two generations; a new Flash never pushes Pro out.
+  Image each keep their own latest generation. A new Flash generation leaves Pro visible.
 - Variants of one generation count once: a dated snapshot (`-20251001`), a
   `-preview` tag, or a capability suffix (`-thinking`, `-low/-medium/-high`). The
   picker shows one of them, preferring the plain id, then an undated tag, then the newest
@@ -76,55 +75,27 @@ of the generated picker list.
   including a model added to it by `ocx models enable` or an OpenCodex preset.
 - **`disabledModels`** is yours: the models you hid with OpenCodex. This repo never writes
   it during reconcile, never removes entries from it, and never uses it to drop old
-  generations. A model you disabled stays hidden even while it is in the newest two.
+  generations. A model you disabled stays hidden even when it is in the generated selection.
 
-So with `ocx models disable anthropic/claude-opus-5`, the picker shows only Opus 5.5, and
-every scheduled run keeps it that way. `ocx models enable anthropic/claude-opus-5` brings
+With `ocx models disable anthropic/claude-opus-5-5`, the picker hides Opus 5.5, and
+every manual reconcile keeps it hidden. `ocx models enable anthropic/claude-opus-5-5` brings
 it back, with its name.
 
-## How a new model shows up
+## Refreshing the model picker
 
-```
-provider releases claude-opus-6
-→ OpenCodex catalogAutoRefresh (every 15 min) discovers it
-→ the scheduled reconcile (every 15 min) adds "Opus 6" on top of the Opus group,
-  drops Opus 5 from the generated selectedModels, and runs ocx sync
-→ quit and reopen Codex: the picker shows Opus 6, Opus 5.5
-(no repo edit)
-```
+Run `./apply.sh` to discover current models, apply the latest-generation policy,
+and synchronize Codex. Then quit and reopen Codex to load the updated picker.
 
-OpenCodex's timer does not call this repo, so `apply.sh` registers
-`scripts/reconcile-models.py` with the OS scheduler on the same 15-minute cadence
-(`scripts/install-auto-reconcile.py`). The two timers are independent: OpenCodex can
-take up to one refresh interval to discover a model, and ocx-extensions up to one
-reconcile interval to put it in the picker, so about 30 minutes in the worst case. The
-model is routable by slug as soon as it is discovered. A run with nothing to change
-writes nothing; a run while the proxy is down exits without touching the config.
-Scheduled runs never restart the proxy or Codex.
+Periodic catalog refresh is disabled and setup removes the legacy extension
+scheduler entry on Windows, macOS and Linux. OpenCodex's proxy service continues
+to run. Model discovery remains enabled for manual refresh.
 
-| OS | Entry | Remove with |
-| --- | --- | --- |
-| Windows | Task Scheduler task `ocx-extensions-reconcile` (runs `pythonw`, no window) | `schtasks /Delete /TN ocx-extensions-reconcile /F` |
-| macOS | `~/Library/LaunchAgents/com.ocx-extensions.reconcile.plist` | `launchctl unload <plist>`, then delete the file |
-| Linux | one user crontab line tagged `# ocx-extensions-reconcile` | `crontab -l \| grep -v ocx-extensions-reconcile \| crontab -` |
+To disable OpenCodex's own package update notifications, set
+`OCX_DISABLE_UPDATE_CHECK=1` in the proxy's environment before starting it.
+Package installation remains available through `ocx update`.
 
-Re-running `apply.sh` replaces the entry with the current repo path and Python, so
-there is always one. macOS and Linux runs log to `$TMPDIR/ocx-extensions-reconcile.log`.
-
-On Windows you may also see a task named `opencodex-proxy`. That one belongs to
-OpenCodex: it is the background service that keeps the proxy running (`ocx service`).
-`ocx-extensions-reconcile` only refreshes the picker policy, and it needs that proxy to
-be up. The reconcile task runs `pythonw.exe` and starts OpenCodex's node entry point
-directly with hidden-window flags (not through the `ocx.cmd` shim and `cmd.exe`), so
-a run opens no window. Windows may defer it while on battery power, depending on Task
-Scheduler power settings.
-
-To apply right away, or to troubleshoot:
-
-```bash
-python3 scripts/reconcile-models.py          # selection + names + order, then ocx sync if anything changed
-python3 scripts/reconcile-models.py --check  # exit 1 if selectedModels, names or order are out of date
-```
+For troubleshooting, use `python3 scripts/reconcile-models.py --check` to check
+the generated selection, names and order.
 
 ## How names are made
 
@@ -174,9 +145,9 @@ ocx models enable  anthropic/claude-opus-5-5
 ```
 
 or the model switches in the OpenCodex dashboard (`ocx gui`). The choice is stored in
-`disabledModels`, which the scheduled reconcile never writes, so a hidden model stays
+`disabledModels`, which reconcile never writes, so a hidden model stays
 hidden until you enable it. Enabling only undoes your own hide: a generation outside the
-newest two is not part of the generated list, and `ocx models enable` adding it to
+configured generation limit is not part of the generated list, and `ocx models enable` adding it to
 `selectedModels` lasts only until the next run. To pick from more generations, raise
 `maxGenerationsPerFamily` in `policy.json`.
 
@@ -212,8 +183,7 @@ ocx status          # if no background service is reported: ocx service
 `apply.sh` (which runs `scripts/apply.py`) stops before writing anything if a
 provider login is missing or live discovery fails. Otherwise it:
 
-- applies the settings in `policy.json` (`newModelPolicy: on`, catalog auto-refresh
-  every 15 minutes, Antigravity alias and mode) and appends `ensureDisabled`;
+- applies the settings in `policy.json` (`newModelPolicy: on`, disabled periodic catalog refresh, Antigravity alias and mode) and appends `ensureDisabled`;
   existing default and subagent models are left as they are;
 - migrates a legacy static `selectedModels` allowlist once: models it was hiding that
   OpenCodex already knew about become `disabledModels` entries, then the list is
@@ -222,8 +192,7 @@ provider login is missing or live discovery fails. Otherwise it:
   the dynamic catalog leaves behind, so a re-run never migrates generated state;
 - writes the generated `selectedModels`, names and order, runs `ocx sync`, and installs
   `skills/ocx-quota` into `$CODEX_HOME/skills`;
-- registers the 15-minute reconcile with the OS scheduler (a failure here prints a
-  warning and setup continues);
+- removes the legacy periodic reconcile entry;
 - checks that a second pass finds nothing to change.
 
 It is safe to re-run. Then quit and reopen the Codex desktop app; its model list is
@@ -244,8 +213,8 @@ python scripts/windows-host-apply.py
 
 It registers a temporary on-demand task `ocx-extensions-setup` that runs
 `scripts/apply.py` with `pythonw`, waits for it, deletes the task whether apply
-succeeded or not, and prints apply's output. Afterwards the only tasks are
-`opencodex-proxy` (OpenCodex) and `ocx-extensions-reconcile` (this repo). In a normal
+succeeded or not, and prints apply's output. Afterwards the OpenCodex service task
+`opencodex-proxy` remains. In a normal
 shell, just run `./apply.sh`.
 
 ## Quota gauges
@@ -277,7 +246,7 @@ bash -n apply.sh
 
 **Picker unchanged after apply**: the desktop app was not restarted.
 
-**An older generation I want is missing**: it is outside the newest two. Raise
+**An older generation I want is missing**: it is outside the configured generation limit. Raise
 `maxGenerationsPerFamily` in `policy.json` and re-run, or route it by its full slug.
 
 **The OpenCodex dashboard shows old names or toggles after apply**: `ocx config set`

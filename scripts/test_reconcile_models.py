@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
@@ -25,11 +26,12 @@ def load(name, path):
 
 HERE = Path(__file__).resolve().parent
 rm = load("reconcile_models", HERE / "reconcile-models.py")
-sched = load("install_auto_reconcile", HERE / "install-auto-reconcile.py")
+cleanup = load("remove_auto_reconcile", HERE / "remove-auto-reconcile.py")
 host = load("windows_host_apply", HERE / "windows-host-apply.py")
 quota = load("quota_bars_for_reconcile_tests", HERE.parent / "skills" / "ocx-quota" / "scripts" / "quota-bars.py")
 
-POLICY = rm.json.loads(rm.POLICY_PATH.read_text(encoding="utf-8"))
+REPO_POLICY = rm.json.loads(rm.POLICY_PATH.read_text(encoding="utf-8"))
+POLICY = {**REPO_POLICY, "maxGenerationsPerFamily": 2}
 RULES = {r["name"]: r for r in POLICY["providers"]}
 NATIVE = [{"id": m, "provider": "openai", "namespaced": m, "native": True} for m in ("gpt-5.5", "gpt-6-sol")]
 
@@ -293,6 +295,18 @@ class LatestGenerationsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             rm.generation_limit({**POLICY, "maxGenerationsPerFamily": 0})
 
+    def test_repo_policy_keeps_latest_generation_in_each_family(self):
+        lives = {**CURRENT, "anthropic": rows(
+            "anthropic", "claude-fable-5-1", "claude-fable-5-2",
+            "claude-opus-5", "claude-opus-5-5", "claude-sonnet-5", "claude-haiku-5-5",
+        )}
+        ocx = FakeOcx(base_config(), lives)
+        self.assertEqual(run(ocx, policy=REPO_POLICY)[0], 0)
+        self.assertEqual(selected(ocx), [
+            "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5", "claude-haiku-5-5",
+        ])
+        self.assertEqual(ocx.cfg["disabledModels"], [])
+
     def test_check_covers_selected_models(self):  # 14
         ocx = FakeOcx(base_config(), CURRENT)
         run(ocx)
@@ -505,7 +519,7 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(selected(ocx), ["claude-opus-5-5", "claude-opus-4-8", "claude-sonnet-5-5",
                                          "claude-haiku-4-5-20251001"])
         self.assertEqual(ocx.cfg["modelDiscovery"]["newModelPolicy"], "on")
-        self.assertEqual(ocx.cfg["catalogAutoRefresh"], {"enabled": True, "intervalMinutes": 15})
+        self.assertEqual(ocx.cfg["catalogAutoRefresh"], {"enabled": False, "intervalMinutes": 0})
         # A repeated apply.sh sees generated state now: nothing is migrated again.
         migrated = copy.deepcopy(ocx.cfg)
         self.assertEqual(run(ocx, "--bootstrap")[0], 0)
@@ -521,7 +535,7 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(ocx.cfg["disabledModels"], POLICY["ensureDisabled"])  # only ensureDisabled
         self.assertEqual(selected(ocx), ["claude-opus-6", "claude-opus-5-5"])
 
-    def test_scheduled_run_leaves_a_legacy_allowlist_for_apply(self):
+    def test_manual_run_leaves_a_legacy_allowlist_for_apply(self):
         cfg, lives = self.legacy_config()
         ocx = FakeOcx(cfg, lives)
         code, err = run(ocx)
@@ -666,37 +680,21 @@ class HostNativeApplyTest(unittest.TestCase):  # 40
                                clock=lambda: next(ticks), sleep=lambda s: None)
 
 
-class SchedulerTest(unittest.TestCase):
-    def test_windows_task_is_one_named_task_overwritten_in_place(self):
-        cmd = sched.windows_command(r"C:\Py\pythonw.exe", r"D:\repo\scripts\reconcile-models.py")
-        self.assertEqual(cmd, sched.windows_command(r"C:\Py\pythonw.exe", r"D:\repo\scripts\reconcile-models.py"))
-        self.assertEqual(cmd[cmd.index("/TN") + 1], sched.NAME)
-        self.assertIn("/F", cmd)
-        self.assertEqual(cmd[cmd.index("/MO") + 1], "15")
+class SchedulerCleanupTest(unittest.TestCase):
+    def test_windows_cleanup_targets_only_the_legacy_task(self):
+        with patch.object(cleanup.platform, "system", return_value="Windows"), \
+                patch.object(cleanup, "run") as run:
+            cleanup.remove()
+        command = run.call_args.args[0][-1]
+        self.assertIn("Where-Object TaskName -eq 'ocx-extensions-reconcile'", command)
+        self.assertIn("Unregister-ScheduledTask", command)
+        self.assertNotIn("opencodex-proxy", command)
 
-    def test_windows_task_never_runs_console_python(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            python = Path(tmp, "python.exe")
-            python.write_bytes(b"")
-            with self.assertRaises(OSError):
-                sched.windows_python(str(python))
-            Path(tmp, "pythonw.exe").write_bytes(b"")
-            self.assertEqual(sched.windows_python(str(python)), str(Path(tmp, "pythonw.exe")))
-
-    def test_cron_entry_is_replaced_not_duplicated(self):
-        first = sched.cron_table("MAILTO=me\n0 1 * * * backup\n", "/usr/bin/python3", "/old/reconcile-models.py", "/bin", "/tmp/l")
-        again = sched.cron_table(first, "/usr/bin/python3", "/old/reconcile-models.py", "/bin", "/tmp/l")
-        moved = sched.cron_table(again, "/opt/py3", "/new path/reconcile-models.py", "/bin", "/tmp/l")
-        self.assertEqual(first, again)
-        self.assertEqual(moved.count(sched.NAME), 1)
-        self.assertIn("'/new path/reconcile-models.py'", moved)
-        self.assertTrue(moved.startswith("MAILTO=me\n0 1 * * * backup\n*/15 "))
-
-    def test_launchd_plist_is_deterministic(self):
-        plist = sched.launchd_plist("/usr/bin/python3", "/r/reconcile-models.py", "/bin", "/tmp/l")
-        self.assertEqual(plist, sched.launchd_plist("/usr/bin/python3", "/r/reconcile-models.py", "/bin", "/tmp/l"))
-        data = sched.plistlib.loads(plist)
-        self.assertEqual((data["Label"], data["StartInterval"]), (sched.LABEL, 900))
+    def test_cron_cleanup_only_removes_owned_entries(self):
+        existing = "MAILTO=me\n0 1 * * * backup\n*/15 * * * * python reconcile.py # ocx-extensions-reconcile\n"
+        cleaned = cleanup.clean_cron(existing)
+        self.assertEqual(cleaned, "MAILTO=me\n0 1 * * * backup\n")
+        self.assertEqual(cleanup.clean_cron(cleaned), cleaned)
 
 
 if __name__ == "__main__":

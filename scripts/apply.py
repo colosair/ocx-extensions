@@ -6,7 +6,7 @@ idempotent and never re-enables a model the user disabled:
   1. reconcile-models.py --bootstrap  provider check, policy settings, legacy migration,
                                       generated selectedModels / names / order, ocx sync
   2. skills/ into $CODEX_HOME/skills
-  3. the single 15-minute reconcile scheduler entry (a failure only warns)
+  3. remove the legacy periodic reconcile entry
   4. reconcile-models.py --check      a second pass must find nothing to change
 """
 
@@ -80,7 +80,7 @@ def service_note(rm: ModuleType, exe: str) -> None:
         status = str(error)
     if "not installed" in status.lower() or "service installed" not in status.lower():
         print("note: the OpenCodex background service is not installed; run 'ocx service' so the "
-              "proxy, and with it the 15-minute reconcile, survives a reboot", file=sys.stderr)
+              "proxy survives a reboot", file=sys.stderr)
 
 
 def apply() -> int:
@@ -90,7 +90,7 @@ def apply() -> int:
         print("Please install OpenCodex first, then re-run this script.", file=sys.stderr)
         return 1
     rm = load("reconcile_models", "reconcile-models.py")
-    sched = load("install_auto_reconcile", "install-auto-reconcile.py")
+    cleanup = load("remove_auto_reconcile", "remove-auto-reconcile.py")
     service_note(rm, exe)
 
     code = rm.main(["--bootstrap"])
@@ -98,9 +98,8 @@ def apply() -> int:
         return code
     codex_home = os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex")
     install_skills(REPO, codex_home)
-    if sched.main():
-        print("WARNING: Automatic model reconciliation was not registered.", file=sys.stderr)
-        print("Run scripts/reconcile-models.py manually or fix the scheduler setup.", file=sys.stderr)
+    if cleanup.main():
+        return 1
     code = rm.main(["--check"])
     if code:
         return code
