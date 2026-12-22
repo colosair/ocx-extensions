@@ -1,7 +1,7 @@
 # Instructions for agents
 
 OpenCodex discovers the models and owns the user's hidden models; ocx-extensions curates the
-routed models of the policy providers in the Codex picker (newest two generations per family,
+routed models of the policy providers in the Codex picker (newest generation per family,
 newest first) and shows quota. It must work on a new machine from just the repo URL.
 
 Read these rules and `README.md` before acting.
@@ -34,8 +34,7 @@ When asked to apply this repo, follow this exact sequence:
      apply in the normal Windows context through a temporary task and always deletes that task.
      Then confirm `schtasks /Query /TN ocx-extensions-setup` finds nothing.
 6. **Verify and Wrap up:** Ensure apply succeeds (its last step is `reconcile-models.py --check`).
-   If it printed the scheduler WARNING, report it; setup still counts as applied. Tell the user
-   to quit and reopen the Codex desktop app so the new model picker loads.
+   Tell the user to quit and reopen the Codex desktop app so the new model picker loads.
 
 ## Ownership rules
 
@@ -53,7 +52,7 @@ ocx-extensions owns:
 - `providers.<name>.modelDisplayNames` for those providers (generated, covers the generated selection);
 - the routed `modelPickerOrder`;
 - explicit hide exceptions (`ensureDisabled`, append-only);
-- the single 15-minute reconcile scheduler entry (Windows task `ocx-extensions-reconcile`);
+- removal of the legacy periodic reconcile scheduler entry;
 - the Windows host-native setup fallback (`scripts/windows-host-apply.py`);
 - the quota skill.
 
@@ -65,7 +64,7 @@ Rules:
 - **Do not store static `selectedModels` in git.** For the providers in `policy.json`,
   `selectedModels` is generated from the live catalog on every run; a hand-maintained
   allowlist would hide every future model.
-- Keep at most `maxGenerationsPerFamily` (2) generations per family, newest first. Do not
+- Keep at most `maxGenerationsPerFamily` generations per family, newest first. Do not
   hardcode the number elsewhere; change it only in `policy.json`.
 - **Never use `disabledModels` to implement automatic generation pruning.** Old generations
   leave the generated `selectedModels`; they are not disabled.
@@ -79,13 +78,11 @@ Rules:
 - Never preserve stale generated values merely because they already exist; selection, names,
   and order are recomputed every run.
 - Never add bare native ids to `modelPickerOrder`.
-- New models and new families are picked up automatically. Do not add approval steps,
+- New models and new families are picked up on manual refresh. Do not add approval steps,
   quarantine, or manual allowlists; the only filter is the newest-N rule per family.
-- Register the scheduler only through `scripts/install-auto-reconcile.py` (run by
-  `apply.sh`); it replaces its single entry. Do not add a second task, agent, daemon,
-  watcher, service, or cron line, and never make the scheduled run restart the proxy or
-  Codex. On Windows it must run `pythonw.exe`, and every `ocx` call must go through
-  `build_ocx_command` / `run_hidden` so no console window opens.
+- Disable periodic catalog refresh and remove the legacy extension scheduler via
+  `scripts/remove-auto-reconcile.py` during apply. Keep the OpenCodex proxy service.
+  On Windows, every `ocx` call in scripts must use `build_ocx_command` / `run_hidden`.
 - The temporary `ocx-extensions-setup` task exists only while
   `scripts/windows-host-apply.py` runs. Never leave it behind or make it persistent.
 - To change naming, family grouping, or ordering, edit the rules in `policy.json` or the

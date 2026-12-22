@@ -1,5 +1,5 @@
 {
-  "maxGenerationsPerFamily": 2,
+  "maxGenerationsPerFamily": 1,
   "providers": [
     {
       "name": "anthropic",
@@ -17,7 +17,7 @@
   "ensureDisabled": ["gpt-5.3-codex-spark", "google-antigravity/gemini-4-carbon"],
   "config": {
     "modelDiscovery.newModelPolicy": "on",
-    "catalogAutoRefresh": { "enabled": true, "intervalMinutes": 15 },
+    "catalogAutoRefresh": { "enabled": false, "intervalMinutes": 0 },
     "showCodexSparkQuota": false,
     "providers.google-antigravity.alias": "agy",
     "providers.google-antigravity.googleMode": "cloud-code-assist"
